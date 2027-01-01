@@ -75,7 +75,7 @@ app.get('/pay', async (req, res) => {
         <meta http-equiv="refresh" content="5">
       </head>
       <body style="font-family:sans-serif;text-align:center;padding:50px;background:#fff5f5;">
-        <h1 style="color:#c53030;">⚠️ Dispenser Unavailable</h1>
+        <h1 style="color:#c53030;">⚠️ Water Unavailable</h1>
         <p style="font-size:18px;">Either the tank is empty or the machine is offline.</p>
         <p style="color:#666;">Payments are temporarily disabled. This page will unlock automatically once ready.</p>
       </body></html>
