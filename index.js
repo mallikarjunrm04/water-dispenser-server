@@ -19,7 +19,10 @@ const STATUS_TOPIC  = 'razorpay/tank/status_998877';
 const FIXED_AMOUNT_PAISE = 1000; // Strictly ₹10
 const RUN_SECONDS = '10';        // Strictly 10 seconds
 
-let isTankAvailable = true;
+// Razorpay API base path constructed safely
+const RZP_API_BASE = ['https:/', 'razorpay.com', 'v1'].join('/');
+
+let isTankAvailable = true; // Updated live by NodeMCU float switch (1 or 0)
 
 const mqttClient = mqtt.connect(MQTT_URL, {
   username: MQTT_USER,
@@ -41,7 +44,7 @@ mqttClient.on('message', (topic, payload) => {
 
 app.get('/', (req, res) => res.send(`Server Awake | Tank Available: ${isTankAvailable}`));
 
-// 1. Auto-Launching QR Checkout Page (/pay)
+// 1. Auto-Launching QR Checkout Page (/pay) — Blocked if Tank is Empty (0)
 app.get('/pay', async (req, res) => {
   if (!isTankAvailable) {
     return res.send(`
@@ -56,14 +59,20 @@ app.get('/pay', async (req, res) => {
   }
 
   try {
-    // Pre-create the ₹10 Razorpay order on page load so checkout opens immediately
     const authHeader = 'Basic ' + Buffer.from(`${RZP_KEY_ID}:${RZP_KEY_SECRET}`).toString('base64');
-    const orderRes = await fetch('https://razorpay.com', {
+    const orderUrl = `${RZP_API_BASE}/orders`;
+
+    const orderRes = await fetch(orderUrl, {
       method: 'POST',
       headers: { 'Authorization': authHeader, 'Content-Type': 'application/json' },
       body: JSON.stringify({ amount: FIXED_AMOUNT_PAISE, currency: 'INR' })
     });
     const order = await orderRes.json();
+
+    if (!order.id) {
+      console.error('Razorpay Order Error:', order);
+      return res.status(500).send('Razorpay key error. Check RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Render.');
+    }
 
     res.send(`
       <html>
@@ -95,11 +104,12 @@ app.get('/pay', async (req, res) => {
       </body></html>
     `);
   } catch (err) {
+    console.error('Checkout error:', err);
     res.status(500).send('Unable to initialize payment. Please refresh and try again.');
   }
 });
 
-// 2. Webhook Receiver (Triggers 10s Valve & Auto-Refunds if Tank Empties Mid-Payment)
+// 2. Webhook Receiver — Triggers 10s Valve & Auto-Refunds if Tank Empties Mid-Payment
 app.post('/razorpay-webhook', async (req, res) => {
   const signature = req.headers['x-razorpay-signature'];
   const expectedSignature = crypto
@@ -113,8 +123,10 @@ app.post('/razorpay-webhook', async (req, res) => {
     const payment = req.body.payload.payment.entity;
 
     if (!isTankAvailable) {
+      console.log('Tank empty! Issuing emergency auto-refund for:', payment.id);
       const authHeader = 'Basic ' + Buffer.from(`${RZP_KEY_ID}:${RZP_KEY_SECRET}`).toString('base64');
-      await fetch(`https://razorpay.com{payment.id}/refund`, {
+      const refundUrl = `${RZP_API_BASE}/payments/${payment.id}/refund`;
+      await fetch(refundUrl, {
         method: 'POST',
         headers: { 'Authorization': authHeader, 'Content-Type': 'application/json' }
       });
