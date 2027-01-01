@@ -19,10 +19,11 @@ const STATUS_TOPIC  = 'razorpay/tank/status_998877';
 const FIXED_AMOUNT_PAISE = 1000; // Strictly ₹10
 const RUN_SECONDS = '10';        // Strictly 10 seconds
 
-// Razorpay API base path constructed safely
+// URLs constructed safely so nothing gets stripped
 const RZP_API_BASE = ['https:/', 'razorpay.com', 'v1'].join('/');
+const RZP_CHECKOUT_JS = ['https:/', 'razorpay.com', 'v1', 'checkout.js'].join('/');
 
-let isTankAvailable = true; // Updated live by NodeMCU float switch (1 or 0)
+let isTankAvailable = false; // Default to FALSE (locked) until NodeMCU reports 1
 
 const mqttClient = mqtt.connect(MQTT_URL, {
   username: MQTT_USER,
@@ -44,25 +45,31 @@ mqttClient.on('message', (topic, payload) => {
 
 app.get('/', (req, res) => res.send(`Server Awake | Tank Available: ${isTankAvailable}`));
 
-// 1. Auto-Launching QR Checkout Page (/pay) — Blocked if Tank is Empty (0)
+// Live status endpoint for the /pay webpage
+app.get('/tank-status', (req, res) => {
+  res.json({ available: isTankAvailable });
+});
+
+// 1. QR Code Landing Page (/pay) — Completely Disabled When Tank = 0
 app.get('/pay', async (req, res) => {
   if (!isTankAvailable) {
     return res.send(`
       <html>
-      <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="refresh" content="5">
+      </head>
       <body style="font-family:sans-serif;text-align:center;padding:50px;background:#fff5f5;">
         <h1 style="color:#c53030;">⚠️ Tank Empty</h1>
-        <p style="font-size:18px;">Water level is too low. Payments are temporarily disabled.</p>
-        <p>Please check back after refill.</p>
+        <p style="font-size:18px;">Water level is too low. Payments are disabled.</p>
+        <p style="color:#666;">This page will unlock automatically once refilled.</p>
       </body></html>
     `);
   }
 
   try {
     const authHeader = 'Basic ' + Buffer.from(`${RZP_KEY_ID}:${RZP_KEY_SECRET}`).toString('base64');
-    const orderUrl = `${RZP_API_BASE}/orders`;
-
-    const orderRes = await fetch(orderUrl, {
+    const orderRes = await fetch(`${RZP_API_BASE}/orders`, {
       method: 'POST',
       headers: { 'Authorization': authHeader, 'Content-Type': 'application/json' },
       body: JSON.stringify({ amount: FIXED_AMOUNT_PAISE, currency: 'INR' })
@@ -79,11 +86,11 @@ app.get('/pay', async (req, res) => {
       <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
       <body style="font-family:sans-serif;text-align:center;padding:40px;">
         <h2>Water Dispenser — ₹10</h2>
-        <p id="status" style="font-size:16px;color:#2f855a;">Opening payment window...</p>
+        <p id="status" style="font-size:16px;color:#2f855a;">● Tank Ready — Opening payment window...</p>
         <button id="payBtn" onclick="openCheckout()" style="padding:16px 36px;font-size:20px;background:#3182ce;color:white;border:none;border-radius:8px;cursor:pointer;">
           Pay ₹10 Now
         </button>
-        <script src="https://razorpay.com"></script>
+        <script src="${RZP_CHECKOUT_JS}"></script>
         <script>
           const options = {
             key: "${RZP_KEY_ID}",
@@ -100,16 +107,23 @@ app.get('/pay', async (req, res) => {
           const rzp = new Razorpay(options);
           function openCheckout() { rzp.open(); }
           window.onload = function() { openCheckout(); };
+
+          // Auto-lock page immediately if tank empties while user is on screen
+          setInterval(async () => {
+            const res = await fetch('/tank-status');
+            const data = await res.json();
+            if (!data.available) location.reload();
+          }, 2000);
         </script>
       </body></html>
     `);
   } catch (err) {
     console.error('Checkout error:', err);
-    res.status(500).send('Unable to initialize payment. Please refresh and try again.');
+    res.status(500).send('Unable to initialize payment. Please refresh.');
   }
 });
 
-// 2. Webhook Receiver — Triggers 10s Valve & Auto-Refunds if Tank Empties Mid-Payment
+// 2. Webhook Receiver
 app.post('/razorpay-webhook', async (req, res) => {
   const signature = req.headers['x-razorpay-signature'];
   const expectedSignature = crypto
@@ -125,8 +139,7 @@ app.post('/razorpay-webhook', async (req, res) => {
     if (!isTankAvailable) {
       console.log('Tank empty! Issuing emergency auto-refund for:', payment.id);
       const authHeader = 'Basic ' + Buffer.from(`${RZP_KEY_ID}:${RZP_KEY_SECRET}`).toString('base64');
-      const refundUrl = `${RZP_API_BASE}/payments/${payment.id}/refund`;
-      await fetch(refundUrl, {
+      await fetch(`${RZP_API_BASE}/payments/${payment.id}/refund`, {
         method: 'POST',
         headers: { 'Authorization': authHeader, 'Content-Type': 'application/json' }
       });
