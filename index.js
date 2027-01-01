@@ -19,11 +19,12 @@ const STATUS_TOPIC  = 'razorpay/tank/status_998877';
 const FIXED_AMOUNT_PAISE = 1000; // Strictly ₹10
 const RUN_SECONDS = '10';        // Strictly 10 seconds
 
-// URLs constructed safely so nothing gets stripped
+// Razorpay URLs constructed safely so paths never get clipped
 const RZP_API_BASE = ['https:/', 'razorpay.com', 'v1'].join('/');
 const RZP_CHECKOUT_JS = ['https:/', 'razorpay.com', 'v1', 'checkout.js'].join('/');
 
-let isTankAvailable = false; // Default to FALSE (locked) until NodeMCU reports 1
+let isTankAvailable = false;          // Default to locked (false) until NodeMCU reports 1
+const processedPayments = new Set();  // Blocks duplicate Razorpay webhook retries
 
 const mqttClient = mqtt.connect(MQTT_URL, {
   username: MQTT_USER,
@@ -45,12 +46,12 @@ mqttClient.on('message', (topic, payload) => {
 
 app.get('/', (req, res) => res.send(`Server Awake | Tank Available: ${isTankAvailable}`));
 
-// Live status endpoint for the /pay webpage
+// Live status check endpoint for the /pay webpage
 app.get('/tank-status', (req, res) => {
   res.json({ available: isTankAvailable });
 });
 
-// 1. QR Code Landing Page (/pay) — Completely Disabled When Tank = 0
+// 1. Permanent QR Code Landing Page (/pay) — Disabled when Tank is Empty (0)
 app.get('/pay', async (req, res) => {
   if (!isTankAvailable) {
     return res.send(`
@@ -108,7 +109,7 @@ app.get('/pay', async (req, res) => {
           function openCheckout() { rzp.open(); }
           window.onload = function() { openCheckout(); };
 
-          // Auto-lock page immediately if tank empties while user is on screen
+          // Lock page immediately if tank empties while customer is on screen
           setInterval(async () => {
             const res = await fetch('/tank-status');
             const data = await res.json();
@@ -123,7 +124,7 @@ app.get('/pay', async (req, res) => {
   }
 });
 
-// 2. Webhook Receiver
+// 2. Webhook Receiver — Prevents duplicate triggers & auto-refunds if tank emptied mid-payment
 app.post('/razorpay-webhook', async (req, res) => {
   const signature = req.headers['x-razorpay-signature'];
   const expectedSignature = crypto
@@ -135,6 +136,13 @@ app.post('/razorpay-webhook', async (req, res) => {
 
   if (req.body.event === 'payment.captured') {
     const payment = req.body.payload.payment.entity;
+
+    // Prevent the same payment ID from ever triggering the dispenser twice
+    if (processedPayments.has(payment.id)) {
+      console.log('Duplicate webhook retry ignored for payment:', payment.id);
+      return res.status(200).json({ status: 'already_processed' });
+    }
+    processedPayments.add(payment.id);
 
     if (!isTankAvailable) {
       console.log('Tank empty! Issuing emergency auto-refund for:', payment.id);
