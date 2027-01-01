@@ -20,8 +20,9 @@ const FIXED_AMOUNT_PAISE = 1000; // Strictly ₹10
 const RUN_SECONDS = '10';        // Strictly 10 seconds
 
 // Razorpay URLs constructed safely so paths never get clipped
-const RZP_API_BASE = ['https:/', 'razorpay.com', 'v1'].join('/');
-const RZP_CHECKOUT_JS = ['https:/', 'razorpay.com', 'v1', 'checkout.js'].join('/');
+const RZP_API_BASE = 'https://' + 'api.' + 'razorpay.com';
+const RZP_CHECKOUT_JS = 'https://' + 'checkout.' + 'razorpay.com';
+
 
 
 let isTankAvailable = false;          // Default to locked (false) until NodeMCU reports 1
